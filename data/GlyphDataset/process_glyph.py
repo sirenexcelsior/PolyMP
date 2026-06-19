@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 import pandas as pd
 import freetype as ft
@@ -104,6 +105,7 @@ def process_data(files: List[Path],
         face = ft.Face(str(ttf))
         face.set_char_size(32 * 32)
         font = str(ttf.parent)
+        font_file = str(ttf)
         pbar.update(1)
         
         for _, l in enumerate(letter):
@@ -136,6 +138,7 @@ def process_data(files: List[Path],
                 data_o = {}
                 data_o['name'] = l
                 data_o['font'] = font
+                data_o['font_file'] = font_file
                 data_o['trans'] = 'o'
                 data_o['geom'] = geom.wkt
                 data_o['pos'], data_o['contour'] = to_edge_index(geom)
@@ -144,6 +147,7 @@ def process_data(files: List[Path],
                 data_r = {}
                 data_r['name'] = l
                 data_r['font'] = font
+                data_r['font_file'] = font_file
                 data_r['trans'], geom_r = _rotate(geom)
                 data_r['geom'] = geom_r.wkt
                 data_r['pos'], data_r['contour'] = to_edge_index(geom_r)
@@ -152,6 +156,7 @@ def process_data(files: List[Path],
                 data_sk = {}
                 data_sk['name'] = l
                 data_sk['font'] = font
+                data_sk['font_file'] = font_file
                 data_sk['trans'], geom_sk = _skew(geom)
                 data_sk['geom'] = geom_sk.wkt
                 data_sk['pos'], data_sk['contour'] = to_edge_index(geom_sk)
@@ -160,6 +165,7 @@ def process_data(files: List[Path],
                 data_sc = {}
                 data_sc['name'] = l
                 data_sc['font'] = font
+                data_sc['font_file'] = font_file
                 data_sc['trans'], geom_sc = _scale(geom)
                 data_sc['geom'] = geom_sc.wkt
                 data_sc['pos'], data_sc['contour'] = to_edge_index(geom_sc)
@@ -168,9 +174,69 @@ def process_data(files: List[Path],
                 data += [data_o, data_r, data_sk, data_sc]
     pbar.close()
     return pd.DataFrame(data)
-      
+
+
+def _stratify_labels(labels):
+    counts = labels.value_counts()
+    if len(counts) == 0 or counts.min() < 2:
+        return None
+    return labels
+
+
+def split_data(df: pd.DataFrame,
+               split_mode: str = 'record',
+               random_state: int = None):
+    if split_mode == 'record':
+        train, test = train_test_split(df.index, test_size=0.2,
+                                       random_state=random_state)
+        train, val = train_test_split(train, test_size=0.25,
+                                      random_state=random_state)
+        return train, val, test
+
+    if split_mode != 'group':
+        raise ValueError(f"Unknown split mode: {split_mode}")
+
+    group_cols = ['font_file', 'name'] if 'font_file' in df.columns else ['font', 'name']
+    groups = df[group_cols].drop_duplicates().reset_index(drop=True)
+    train_groups, test_groups = train_test_split(
+        groups.index,
+        test_size=0.2,
+        stratify=_stratify_labels(groups['name']),
+        random_state=random_state)
+    train_group_labels = groups.loc[train_groups, 'name']
+    train_groups, val_groups = train_test_split(
+        train_groups,
+        test_size=0.25,
+        stratify=_stratify_labels(train_group_labels),
+        random_state=random_state)
+
+    def select_records(group_ids):
+        selected = groups.loc[group_ids, group_cols]
+        return df.reset_index().merge(selected, on=group_cols)['index'].to_numpy()
+
+    return select_records(train_groups), select_records(val_groups), select_records(test_groups)
+
+
+def index_path(path: Path, split_mode: str):
+    if split_mode == 'record':
+        return path / 'index.txt'
+    return path / f'index_{split_mode}.txt'
+
             
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--split-mode',
+                        choices=['record', 'group'],
+                        default='record',
+                        help='record reproduces the original row-level split; '
+                             'group keeps all transforms of the same font file '
+                             'and glyph label in the same split.')
+    parser.add_argument('--random-state',
+                        type=int,
+                        default=None,
+                        help='Optional random seed passed to train_test_split.')
+    args = parser.parse_args()
+
     glyph = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
              'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T',
              'U', 'V', 'W', 'X', 'Y', 'Z']
@@ -184,14 +250,15 @@ if __name__ == "__main__":
                       + list((path / 'serif').glob('*.ttf')), glyph)
     df.to_pickle(path / 'glyph.pkl')
     # split data to train, val and test set.   
-    if not (path / 'index.txt').exists():
-        train, test = train_test_split(df.index, test_size=0.2)
-        train, val = train_test_split(train, test_size=0.25)
-        with open((path / 'index.txt'), 'w') as f:
+    split_index_path = index_path(path, args.split_mode)
+    if not split_index_path.exists():
+        train, val, test = split_data(df, split_mode=args.split_mode,
+                                      random_state=args.random_state)
+        with open(split_index_path, 'w') as f:
             for idx in [train, val, test]:
                 f.write(f"{' '.join(str(i) for i in idx)}\n")
     else:
-        with open((path / 'index.txt'), 'r') as f:            
+        with open(split_index_path, 'r') as f:
             lines = f.readlines()            
             train = [int(idx) for idx in lines[0].split(' ')]
             val = [int(idx) for idx in lines[1].split(' ')]
@@ -203,4 +270,3 @@ if __name__ == "__main__":
     val_df.to_pickle(path / 'val' / 'glyph_val.pkl')
     test_df.to_pickle(path / 'test' / 'glyph_test.pkl')
     
-

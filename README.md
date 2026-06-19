@@ -47,6 +47,21 @@ The Glyph dataset consists of synthetic polygon glyphs designed for evaluating g
 
 This will create the training, validation, and testing sets (`.pkl`) for the Glyph experiments.
 
+By default, `process_glyph.py` uses the original record-level split protocol.
+This preserves the existing experiment workflow. For a stricter evaluation in
+which all transformed variants of the same font-specific glyph stay in the same
+split, use the optional group-level split:
+
+```bash
+python3 data/GlyphDataset/process_glyph.py --split-mode group
+```
+
+The group-level split assigns all records with the same `(font_file, glyph
+label)` pair to train, validation, or test together. This can be useful when
+evaluating generalization to unseen font-specific glyph shapes, because the
+original, rotated, sheared, and scaled versions of one base glyph will not be
+distributed across different splits.
+
 Both datasets are essential for reproducing the results in the paper and benchmarking the PolyMP models.
 
 ## Experiment
